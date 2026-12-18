@@ -559,24 +559,24 @@ void apply_starlet_hardware_layout(BinaryView* view, bool is_reopen) {
 }
 
 void register_starlet_platforms_and_elf(Architecture* arm_arch, Architecture* thumb_arch) {
-  auto* arm_cc = new StarletAapcsCallingConvention(arm_arch);
-  auto* arm_sc = new StarletSyscallCallingConvention(arm_arch);
+  Ref<CallingConvention> arm_cc = new StarletAapcsCallingConvention(arm_arch);
+  Ref<CallingConvention> arm_sc = new StarletSyscallCallingConvention(arm_arch);
   arm_arch->RegisterCallingConvention(arm_cc);
   arm_arch->RegisterCallingConvention(arm_sc);
   arm_arch->SetDefaultCallingConvention(arm_cc);
 
-  auto* thumb_cc = new StarletAapcsCallingConvention(thumb_arch);
-  auto* thumb_sc = new StarletSyscallCallingConvention(thumb_arch);
+  Ref<CallingConvention> thumb_cc = new StarletAapcsCallingConvention(thumb_arch);
+  Ref<CallingConvention> thumb_sc = new StarletSyscallCallingConvention(thumb_arch);
   thumb_arch->RegisterCallingConvention(thumb_cc);
   thumb_arch->RegisterCallingConvention(thumb_sc);
   thumb_arch->SetDefaultCallingConvention(thumb_cc);
 
-  auto* arm_plat = new StarletPlatform(arm_arch, kStarletPlatformName);
+  Ref<Platform> arm_plat = new StarletPlatform(arm_arch, kStarletPlatformName);
   arm_plat->RegisterDefaultCallingConvention(arm_cc);
   arm_plat->RegisterCallingConvention(arm_sc);
   arm_plat->SetSystemCallConvention(arm_sc);
 
-  auto* thumb_plat = new StarletPlatform(thumb_arch, kStarletThumbPlatformName);
+  Ref<Platform> thumb_plat = new StarletPlatform(thumb_arch, kStarletThumbPlatformName);
   thumb_plat->RegisterDefaultCallingConvention(thumb_cc);
   thumb_plat->RegisterCallingConvention(thumb_sc);
   thumb_plat->SetSystemCallConvention(thumb_sc);

@@ -498,6 +498,7 @@ void register_renderers() {
   ConstantRenderer::Register(new GqrConstantRenderer());
   ConstantRenderer::Register(new IosResultConstantRenderer());
   ConstantRenderer::Register(new SignBitConstantRenderer());
+  // BNRegisterTypeSpecificDataRenderer stores the raw pointer without AddRef; keep creator ref alive.
   DataRendererContainer::RegisterTypeSpecificDataRenderer(new GxTexObjDataRenderer());
   DataRendererContainer::RegisterTypeSpecificDataRenderer(new DspTaskInfoDataRenderer());
   DataRendererContainer::RegisterTypeSpecificDataRenderer(new OsModuleHeaderDataRenderer());

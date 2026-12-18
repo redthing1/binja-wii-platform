@@ -56,6 +56,7 @@ class GekkoArchitecture final : public BinaryNinja::Architecture {
   std::vector<uint32_t> GetAllRegisters() override;
   std::vector<uint32_t> GetFullWidthRegisters() override;
   std::vector<uint32_t> GetGlobalRegisters() override;
+  std::vector<uint32_t> GetSystemRegisters() override;
   BNRegisterInfo GetRegisterInfo(uint32_t reg) override;
   uint32_t GetStackPointerRegister() override { return REG_R1; }
   uint32_t GetLinkRegister() override { return REG_LR; }

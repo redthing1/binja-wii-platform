@@ -1,3 +1,4 @@
+#include <algorithm>
 #include <cstdint>
 #include <cstdio>
 #include <string>
@@ -8,6 +9,17 @@
 #include "lowlevelilinstruction.h"
 #include "starlet/starlet.hpp"
 #include "util.hpp"
+
+#include "armv7.h"
+#ifdef restrict
+#undef restrict
+#endif
+#ifdef snprintf
+#undef snprintf
+#endif
+#ifdef inline
+#undef inline
+#endif
 
 namespace wii::starlet {
 
@@ -64,16 +76,55 @@ void register_stock_block_labels(LowLevelILFunction* il, FunctionLifterContext& 
   }
 }
 
+void push_unique_reg(std::vector<uint32_t>& regs, uint32_t reg) {
+  if (std::find(regs.begin(), regs.end(), reg) == regs.end()) regs.push_back(reg);
+}
+
+// Stock armv7eb/thumb2eb omit PSR (apsr..apsr_nzcv), VFP status (fpsid..fpinst2) from
+// GetFullWidthRegisters/GetSystemRegisters, and M-profile special regs (msp..control) on thumb.
+// Enumerate them directly via Binary Ninja's armv7.h IDs so BNDB reopen translates every emitted reg.
+void append_starlet_special_regs(std::vector<uint32_t>& regs, bool include_m_profile) {
+  for (uint32_t r = armv7::REGS_APSR; r <= armv7::REGS_APSR_NZCV; ++r) push_unique_reg(regs, r);
+  for (uint32_t r = armv7::REGS_FPSID; r <= armv7::REGS_FPINST2; ++r) push_unique_reg(regs, r);
+  if (include_m_profile) {
+    for (uint32_t r = armv7::REGS_MSP; r <= armv7::REGS_CONTROL; ++r) push_unique_reg(regs, r);
+  }
+}
+
+std::vector<uint32_t> build_starlet_system_registers(Architecture* stock, bool include_m_profile) {
+  std::vector<uint32_t> regs = stock ? stock->GetSystemRegisters() : std::vector<uint32_t>{};
+  append_starlet_special_regs(regs, include_m_profile);
+  return regs;
+}
+
+std::vector<uint32_t> build_starlet_registers(std::vector<uint32_t> regs, Architecture* stock, uint32_t syscall_info,
+                                              bool include_m_profile, bool full_width_only) {
+  if (syscall_info != BN_INVALID_REGISTER) push_unique_reg(regs, syscall_info);
+  for (uint32_t r : build_starlet_system_registers(stock, include_m_profile)) {
+    if (full_width_only && stock) {
+      const auto info = stock->GetRegisterInfo(r);
+      push_unique_reg(regs, info.size > 0 ? info.fullWidthRegister : r);
+    } else {
+      push_unique_reg(regs, r);
+    }
+  }
+  push_unique_reg(regs, kStarletSyscallReg);
+  return regs;
+}
+
 class StarletThumbArchitecture;
 
 class StarletArmArchitecture final : public Architecture {
   Ref<Architecture> m_stock;
   Ref<Architecture> m_thumb;
   Ref<Architecture> m_thumb_stock;
+  uint32_t m_syscall_info = BN_INVALID_REGISTER;
 
  public:
   explicit StarletArmArchitecture(Ref<Architecture> stock_armeb)
-      : Architecture(kStarletArmArchName), m_stock(std::move(stock_armeb)) {}
+      : Architecture(kStarletArmArchName),
+        m_stock(std::move(stock_armeb)),
+        m_syscall_info(m_stock ? m_stock->GetRegisterByName("syscall_info") : BN_INVALID_REGISTER) {}
 
   void set_thumb(Ref<Architecture> thumb, Ref<Architecture> thumb_stock) {
     m_thumb = std::move(thumb);
@@ -102,20 +153,16 @@ class StarletArmArchitecture final : public Architecture {
     return m_stock->GetRegisterName(reg);
   }
   std::vector<uint32_t> GetAllRegisters() override {
-    auto regs = m_stock->GetAllRegisters();
-    regs.push_back(kStarletSyscallReg);
-    return regs;
+    return build_starlet_registers(m_stock->GetAllRegisters(), m_stock, m_syscall_info, false, false);
   }
   std::vector<uint32_t> GetFullWidthRegisters() override {
-    auto regs = m_stock->GetFullWidthRegisters();
-    regs.push_back(kStarletSyscallReg);
-    return regs;
+    return build_starlet_registers(m_stock->GetFullWidthRegisters(), m_stock, m_syscall_info, false, true);
   }
   BNRegisterInfo GetRegisterInfo(uint32_t reg) override {
     if (reg == kStarletSyscallReg) return {kStarletSyscallReg, 0, 4, NoExtend};
     return m_stock->GetRegisterInfo(reg);
   }
-  std::vector<uint32_t> GetSystemRegisters() override { return m_stock->GetSystemRegisters(); }
+  std::vector<uint32_t> GetSystemRegisters() override { return build_starlet_system_registers(m_stock, false); }
 
   std::string GetFlagName(uint32_t flag) override { return m_stock->GetFlagName(flag); }
   std::string GetFlagWriteTypeName(uint32_t flags) override { return m_stock->GetFlagWriteTypeName(flags); }
@@ -212,13 +259,15 @@ class StarletThumbArchitecture final : public Architecture {
   Ref<Architecture> m_stock;
   Ref<Architecture> m_arm;
   Ref<Architecture> m_arm_stock;
+  uint32_t m_syscall_info = BN_INVALID_REGISTER;
 
  public:
   StarletThumbArchitecture(Ref<Architecture> stock_thumbeb, Ref<Architecture> arm_arch, Ref<Architecture> stock_armeb)
       : Architecture(kStarletThumbArchName),
         m_stock(std::move(stock_thumbeb)),
         m_arm(std::move(arm_arch)),
-        m_arm_stock(std::move(stock_armeb)) {}
+        m_arm_stock(std::move(stock_armeb)),
+        m_syscall_info(m_stock ? m_stock->GetRegisterByName("syscall_info") : BN_INVALID_REGISTER) {}
 
   BNEndianness GetEndianness() const override { return BigEndian; }
   size_t GetAddressSize() const override { return 4; }
@@ -241,20 +290,16 @@ class StarletThumbArchitecture final : public Architecture {
     return m_stock->GetRegisterName(reg);
   }
   std::vector<uint32_t> GetAllRegisters() override {
-    auto regs = m_stock->GetAllRegisters();
-    regs.push_back(kStarletSyscallReg);
-    return regs;
+    return build_starlet_registers(m_stock->GetAllRegisters(), m_stock, m_syscall_info, true, false);
   }
   std::vector<uint32_t> GetFullWidthRegisters() override {
-    auto regs = m_stock->GetFullWidthRegisters();
-    regs.push_back(kStarletSyscallReg);
-    return regs;
+    return build_starlet_registers(m_stock->GetFullWidthRegisters(), m_stock, m_syscall_info, true, true);
   }
   BNRegisterInfo GetRegisterInfo(uint32_t reg) override {
     if (reg == kStarletSyscallReg) return {kStarletSyscallReg, 0, 4, NoExtend};
     return m_stock->GetRegisterInfo(reg);
   }
-  std::vector<uint32_t> GetSystemRegisters() override { return m_stock->GetSystemRegisters(); }
+  std::vector<uint32_t> GetSystemRegisters() override { return build_starlet_system_registers(m_stock, true); }
 
   std::string GetFlagName(uint32_t flag) override { return m_stock->GetFlagName(flag); }
   std::string GetFlagWriteTypeName(uint32_t flags) override { return m_stock->GetFlagWriteTypeName(flags); }

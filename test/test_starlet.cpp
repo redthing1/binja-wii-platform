@@ -1,5 +1,9 @@
+#include <algorithm>
 #include <cstdint>
 #include <cstring>
+#include <filesystem>
+#include <mutex>
+#include <set>
 #include <string>
 #include <vector>
 
@@ -171,11 +175,17 @@ TEST_CASE("wii-starlet ARM926EJ-S: IOS 0xE6000010 syscalls, ARM/Thumb interworki
   CHECK(br_bv->GetSystemCallName(arm_plat, 0x6Bu) == "IOSC_Decrypt");
 
   // Additional Starlet architecture & recognizer checks:
-  // 1. Both ARM and Thumb Starlet architectures faithfully forward GetSystemRegisters() from stock armv7eb/thumb2eb.
+  // 1. Both ARM and Thumb Starlet architectures include all stock system registers plus PSR/VFP (and M-profile on Thumb).
   auto stock_thumb = Architecture::GetByName("thumb2eb");
   REQUIRE(stock_thumb != nullptr);
-  CHECK(arm_arch->GetSystemRegisters() == stock->GetSystemRegisters());
-  CHECK(thumb_arch->GetSystemRegisters() == stock_thumb->GetSystemRegisters());
+  const auto arm_sys_regs = arm_arch->GetSystemRegisters();
+  for (uint32_t r : stock->GetSystemRegisters()) {
+    CHECK(std::find(arm_sys_regs.begin(), arm_sys_regs.end(), r) != arm_sys_regs.end());
+  }
+  const auto thumb_sys_regs = thumb_arch->GetSystemRegisters();
+  for (uint32_t r : stock_thumb->GetSystemRegisters()) {
+    CHECK(std::find(thumb_sys_regs.begin(), thumb_sys_regs.end(), r) != thumb_sys_regs.end());
+  }
 
   // 2. EI_OSABI == 0x61 (ELFOSABI_ARM) + MEM2 0x13600000 + PT_LOAD inside SRAM0 (0xFFFF1000)
   //    must recognize as wii-starlet AND not clobber the SRAM0 PT_LOAD segment.
@@ -434,5 +444,139 @@ TEST_CASE("wii-starlet ARM926EJ-S: IOS 0xE6000010 syscalls, ARM/Thumb interworki
         elf_vt->Create(new BinaryData(new FileMetadata(), DataBuffer(obsd_e.data(), obsd_e.size())));
     REQUIRE(obsd_bv != nullptr && obsd_bv->Init());
     CHECK(obsd_bv->GetDefaultPlatform()->GetName() != kStarletPlatformName);
+  }
+
+  // 11. Register-table & system-register completeness across wii-starlet-arm, wii-starlet-thumb, and ppc-gekko.
+  {
+    auto check_reg_invariants = [](Architecture* a) {
+      REQUIRE(a != nullptr);
+      const auto all = a->GetAllRegisters();
+      const auto fw = a->GetFullWidthRegisters();
+      const auto sys = a->GetSystemRegisters();
+      std::set<uint32_t> all_set(all.begin(), all.end());
+      std::set<uint32_t> fw_set(fw.begin(), fw.end());
+      std::set<uint32_t> sys_set(sys.begin(), sys.end());
+      CHECK(all_set.size() == all.size());
+      CHECK(fw_set.size() == fw.size());
+      CHECK(sys_set.size() == sys.size());
+      for (uint32_t r : all) {
+        const auto info = a->GetRegisterInfo(r);
+        CHECK(info.size > 0);
+        CHECK(fw_set.count(info.fullWidthRegister) == 1);
+        CHECK(!a->GetRegisterName(r).empty());
+      }
+      for (uint32_t r : sys) {
+        CHECK(all_set.count(r) == 1);
+      }
+    };
+    check_reg_invariants(arm_arch);
+    check_reg_invariants(thumb_arch);
+    CHECK(arm_arch->GetRegisterByName("apsr_g") != BN_INVALID_REGISTER);
+    CHECK(thumb_arch->GetRegisterByName("apsr_g") != BN_INVALID_REGISTER);
+    CHECK(thumb_arch->GetRegisterByName("msp") != BN_INVALID_REGISTER);
+    const auto arm_sys = arm_arch->GetSystemRegisters();
+    CHECK(std::find(arm_sys.begin(), arm_sys.end(), arm_arch->GetRegisterByName("apsr_g")) != arm_sys.end());
+    CHECK(std::find(arm_sys.begin(), arm_sys.end(), arm_arch->GetRegisterByName("fpscr")) != arm_sys.end());
+
+    auto gekko = Architecture::GetByName("ppc-gekko");
+    check_reg_invariants(gekko);
+    const auto gsys = gekko->GetSystemRegisters();
+    CHECK(std::find(gsys.begin(), gsys.end(), gekko->GetRegisterByName("msr")) != gsys.end());
+    CHECK(std::find(gsys.begin(), gsys.end(), gekko->GetRegisterByName("hid0")) != gsys.end());
+    CHECK(std::find(gsys.begin(), gsys.end(), gekko->GetRegisterByName("srr0")) != gsys.end());
+  }
+
+  // 12. Starlet BNDB save & reopen translates apsr_g (uadd8 + sel) without arch-id errors.
+  {
+    struct TransErrCapture final : public LogListener {
+      std::mutex mu;
+      std::vector<std::string> errors;
+      void LogMessage(size_t, BNLogLevel level, const std::string& msg, const std::string&, size_t) override {
+        if (level >= ErrorLog &&
+            (msg.find("Failed to translate saved") != std::string::npos ||
+             msg.find("Unable to restore arch id mappings") != std::string::npos)) {
+          std::lock_guard<std::mutex> lk(mu);
+          errors.push_back(msg);
+        }
+      }
+      BNLogLevel GetLogLevel() override { return ErrorLog; }
+    };
+
+    std::vector<uint8_t> ge_elf = ios_elf;
+    // 0x20000000: uadd8 r0, r0, r1 (0xE6500F91) -> writes apsr_g (GE bits)
+    // 0x20000004: sel   r0, r0, r1 (0xE6800FB1) -> reads apsr_g
+    // 0x20000008: ios_syscall 0x2A (keeps Starlet IOS ELF signature intact)
+    // 0x2000000C: bx lr            (0xE12FFF1E)
+    wii::wr_u32_be(ge_elf.data() + 0x100, 0xE6500F91u);
+    wii::wr_u32_be(ge_elf.data() + 0x104, 0xE6800FB1u);
+    wii::wr_u32_be(ge_elf.data() + 0x108, 0xE6000010u | (0x2Au << 5));
+    wii::wr_u32_be(ge_elf.data() + 0x10C, 0xE12FFF1Eu);
+
+    struct ScopedListener {
+      LogListener* l;
+      explicit ScopedListener(LogListener* listener) : l(listener) { LogListener::RegisterLogListener(l); }
+      ~ScopedListener() { LogListener::UnregisterLogListener(l); }
+    };
+    struct ScopedTempFile {
+      std::filesystem::path p;
+      explicit ScopedTempFile(std::filesystem::path path) : p(std::move(path)) {
+        std::error_code ec;
+        std::filesystem::remove(p, ec);
+      }
+      ~ScopedTempFile() {
+        std::error_code ec;
+        std::filesystem::remove(p, ec);
+      }
+    };
+    auto dump_fn_hlil = [](const Ref<Function>& f) {
+      std::string out;
+      if (auto h = f ? f->GetHighLevelIL() : nullptr) {
+        for (const auto& line : h->GetExprText(h->GetRootExpr().exprIndex)) {
+          for (const auto& tok : line.tokens) out += tok.text;
+          out.push_back('\n');
+        }
+      }
+      return out;
+    };
+
+    struct ScopedViewClose {
+      Ref<BinaryView> bv;
+      explicit ScopedViewClose(Ref<BinaryView> v) : bv(std::move(v)) {}
+      ~ScopedViewClose() {
+        if (bv && bv->GetFile()) bv->GetFile()->Close();
+      }
+    };
+
+    ScopedTempFile tmp(std::filesystem::temp_directory_path() / "wii_starlet_apsrg_reopen.bndb");
+
+    {
+      ScopedViewClose closer(
+          elf_vt->Create(new BinaryData(new FileMetadata(), DataBuffer(ge_elf.data(), ge_elf.size()))));
+      auto& bv = closer.bv;
+      REQUIRE(bv != nullptr && bv->Init());
+      bv->UpdateAnalysisAndWait();
+      auto fn1 = bv->GetAnalysisFunction(arm_plat, 0x20000000u);
+      REQUIRE(fn1 != nullptr);
+      const std::string h1 = dump_fn_hlil(fn1);
+      CHECK_MSG(h1.find("__sel") != std::string::npos, "expected __sel in Starlet HLIL before save:\n" << h1);
+      REQUIRE(bv->CreateDatabase(tmp.p.string()));
+    }
+
+    TransErrCapture cap;
+    {
+      ScopedListener guard(&cap);
+      ScopedViewClose closer(Load(tmp.p.string(), true));
+      auto& bv2 = closer.bv;
+      REQUIRE(bv2 != nullptr);
+      bv2->UpdateAnalysisAndWait();
+      auto fn2 = bv2->GetAnalysisFunction(arm_plat, 0x20000000u);
+      REQUIRE(fn2 != nullptr);
+      const std::string h2 = dump_fn_hlil(fn2);
+      CHECK_MSG(h2.find("__sel") != std::string::npos, "expected __sel in Starlet HLIL after reopen:\n" << h2);
+    }
+
+    CHECK_MSG(cap.errors.empty(),
+              "Starlet apsr_g BNDB reopen produced translation errors: "
+                  << (cap.errors.empty() ? "" : cap.errors[0]));
   }
 }

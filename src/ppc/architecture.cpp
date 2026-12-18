@@ -734,6 +734,12 @@ std::vector<uint32_t> GekkoArchitecture::GetGlobalRegisters() {
   };
 }
 
+std::vector<uint32_t> GekkoArchitecture::GetSystemRegisters() {
+  return {
+      REG_MSR, REG_SRR0, REG_SRR1, REG_HID0, REG_HID2, REG_HID4, REG_WPAR, REG_DMA_U, REG_DMA_L,
+  };
+}
+
 BNRegisterInfo GekkoArchitecture::GetRegisterInfo(uint32_t reg) {
   if ((reg >= REG_F0 && reg <= REG_F31) || (reg >= REG_F0_PS1 && reg <= REG_F31_PS1)) {
     return {reg, 0, 8, NoExtend};

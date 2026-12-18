@@ -310,7 +310,8 @@ size_t GekkoElfRelocationHandler::GetOperandForExternalRelocation(const uint8_t*
 }
 
 void register_gekko_relocation_handler(Architecture* arch) {
-  arch->RegisterRelocationHandler("ELF", new GekkoElfRelocationHandler());
+  Ref<RelocationHandler> handler = new GekkoElfRelocationHandler();
+  arch->RegisterRelocationHandler("ELF", handler);
 }
 
 }  // namespace wii::ppc

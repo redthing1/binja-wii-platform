@@ -45,6 +45,18 @@ set_target_properties(ppc_decode PROPERTIES
   VISIBILITY_INLINES_HIDDEN ON
 )
 
+if(WII_SANITIZE)
+  foreach(_asan_dep IN ITEMS ppc_decode binaryninjaapi binaryninjabase fmt)
+    if(TARGET "${_asan_dep}")
+      if(MSVC)
+        target_compile_options("${_asan_dep}" PRIVATE /fsanitize=address)
+      else()
+        target_compile_options("${_asan_dep}" PRIVATE -fsanitize=address -fno-omit-frame-pointer)
+      endif()
+    endif()
+  endforeach()
+endif()
+
 add_library(wii_backend STATIC
   src/ppc/spr_table.cpp
   src/ppc/architecture.cpp
@@ -80,6 +92,7 @@ add_library(wii_backend STATIC
   src/starlet/starlet_platform.cpp
 )
 target_include_directories(wii_backend PUBLIC src)
+target_include_directories(wii_backend SYSTEM PRIVATE "${BN_API_PATH}/arch/armv7/armv7_disasm")
 target_link_libraries(wii_backend PUBLIC binaryninjaapi ppc_decode PRIVATE wii_compile_opts)
 set_target_properties(wii_backend PROPERTIES
   POSITION_INDEPENDENT_CODE ON

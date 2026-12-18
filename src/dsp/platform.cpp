@@ -108,11 +108,11 @@ constexpr DspSym kIromEntries[] = {
 
 void register_dsp_platform(Architecture* dsp_arch) {
   if (!dsp_arch) return;
-  auto* cc = new DspCallingConvention(dsp_arch);
+  Ref<CallingConvention> cc = new DspCallingConvention(dsp_arch);
   dsp_arch->RegisterCallingConvention(cc);
   dsp_arch->SetDefaultCallingConvention(cc);
 
-  auto* plat = new DspPlatform(dsp_arch);
+  Ref<Platform> plat = new DspPlatform(dsp_arch);
   plat->RegisterDefaultCallingConvention(cc);
   Platform::Register("gc-dsp", plat);
 }
